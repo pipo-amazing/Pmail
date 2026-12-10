@@ -1,0 +1,28 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build pmail
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            clang++ -std=c++17 -O2 -Wall -Wextra pmail.cpp -o pmail
+          else
+            g++ -std=c++17 -O2 -Wall -Wextra pmail.cpp -o pmail
+          fi
