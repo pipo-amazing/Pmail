@@ -908,7 +908,7 @@ long long parseDurationParts(string unit, string amount) {
     return -1;
 }
 
-void listInbox(bool onlyNew, long long duration) {
+void listInbox(bool onlyNew, long long duration, bool onlyUnopened = false) {
     struct MailRow {
         fs::path path;
         string id, head, sender, timestamp, status;
@@ -947,7 +947,8 @@ void listInbox(bool onlyNew, long long duration) {
          << "┌─ PMAIL / INBOX " << DIM << "────────────────────────────────────────────────────┐" << RESET << '\n';
     cout << "  " << BOLD << rows.size() << " messages" << RESET
          << "   " << GREEN << unread << " unread" << RESET;
-    if (onlyNew) cout << "   " << YELLOW << "UNREAD ONLY" << RESET;
+    if (onlyUnopened) cout << "   " << YELLOW << "UNOPENED ONLY" << RESET;
+    else if (onlyNew) cout << "   " << YELLOW << "UNREAD ONLY" << RESET;
     cout << '\n';
     cout << CYAN << "├──────────────────────┬────────────────────────────┬──────────────────┬───────────┤" << RESET << '\n';
     cout << CYAN << "│" << RESET << BOLD << " MAIL ID              " << RESET
@@ -1102,6 +1103,7 @@ void help() {
     "  pmail -ls -inbox\n"
     "  pmail -wait\n"
     "  pmail -ls -inbox -new\n"
+    "  pmail -ls -inbox -unopen\n"
     "  pmail -ls -inbox -30m   (also: 2h, 7d, 60s)\n"
     "  pmail -open <mailID>\n"
     "  pmail -del \"mailID\"\n\n"
@@ -1130,7 +1132,7 @@ int main(int argc, char* argv[]) {
     string cmd = argv[1];
 
     if (cmd == "--version" || cmd == "-version" || cmd == "-ver" || cmd == "-v") {
-        cout << "pmail v-1.3.0\n";
+        cout << "pmail v-1.4.0\n";
         return 0;
     }
 
@@ -1208,11 +1210,13 @@ int main(int argc, char* argv[]) {
 
         if (target == "-inbox") {
             bool onlyNew = false;
+            bool onlyUnopened = false;
             long long duration = 0;
 
             if (argc >= 4) {
                 string arg = argv[3];
                 if (arg == "-new") onlyNew = true;
+                else if (arg == "-unopen") onlyUnopened = true;
                 else if (argc >= 5) duration = parseDurationParts(arg, argv[4]);
                 else duration = parseDuration(arg);
             }
@@ -1222,7 +1226,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
 
-            listInbox(onlyNew, duration);
+            listInbox(onlyNew || onlyUnopened, duration, onlyUnopened);
             return 0;
         }
     }
