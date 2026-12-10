@@ -31,6 +31,7 @@ const string CONTACTS = DIR + "/contacts.txt";
 const string INBOX = DIR + "/inbox";
 const string PIDFILE = DIR + "/server.pid";
 const string NOTIFY = DIR + "/notify";
+const string SERVERINFO = DIR + "/server.info";
 
 atomic<int> mailCounter(0);
 
@@ -157,18 +158,52 @@ string timeAgo(long long seconds) {
     return to_string(seconds / 86400) + "d ago";
 }
 
-string resolve(const string& username) {
+struct Contact {
+    string ip;
+    string name;
+    int port = 8765;
+    int family = AF_UNSPEC;
+};
+
+int ipFamily(const string& ip) {
+    in_addr ipv4{};
+    in6_addr ipv6{};
+
+    if (inet_pton(AF_INET, ip.c_str(), &ipv4) == 1) return AF_INET;
+    if (inet_pton(AF_INET6, ip.c_str(), &ipv6) == 1) return AF_INET6;
+    return AF_UNSPEC;
+}
+
+bool parsePort(const string& text, int& port) {
+    try {
+        size_t used = 0;
+        int value = stoi(text, &used);
+        if (used != text.size() || value < 1 || value > 65535) return false;
+        port = value;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool loadContact(const string& username, Contact& contact) {
     ifstream file(CONTACTS);
     string line;
 
     while (getline(file, line)) {
         auto v = split(line, '\t');
+        if (v.size() < 2 || hexDecode(v[1]) != username) continue;
 
-        if (v.size() >= 2 && hexDecode(v[1]) == username)
-            return hexDecode(v[0]);
+        contact.ip = hexDecode(v[0]);
+        contact.name = username;
+        contact.family = ipFamily(contact.ip);
+        contact.port = 8765;
+
+        if (v.size() >= 3) parsePort(v[2], contact.port);
+        return contact.family != AF_UNSPEC;
     }
 
-    return "";
+    return false;
 }
 
 bool validIP(const string& ip) {
@@ -179,10 +214,14 @@ bool validIP(const string& ip) {
            inet_pton(AF_INET6, ip.c_str(), &ipv6) == 1;
 }
 
-void addContact(const string& ip, const string& name) {
-    if (!validIP(ip) || name.empty() ||
-        name.find_first_of("\t\r\n") != string::npos) {
-        cout << "Invalid IP or username.\n";
+void addContact(const string& type, const string& ip, const string& portText, const string& name) {
+    int port = 0;
+    int family = ipFamily(ip);
+    int expected = type == "4" ? AF_INET : type == "6" ? AF_INET6 : AF_UNSPEC;
+
+    if (family == AF_UNSPEC || family != expected || !parsePort(portText, port) ||
+        name.empty() || name.find_first_of("\t\r\n") != string::npos) {
+        cout << "Invalid IPvType, IP, port, or username.\n";
         return;
     }
 
@@ -191,7 +230,6 @@ void addContact(const string& ip, const string& name) {
 
     while (getline(in, line)) {
         auto v = split(line, '\t');
-
         if (v.size() >= 2 && hexDecode(v[1]) == name) {
             cout << "Username already exists.\n";
             return;
@@ -199,15 +237,12 @@ void addContact(const string& ip, const string& name) {
     }
 
     ofstream out(CONTACTS, ios::app);
-    out << hexEncode(ip) << '\t'
-        << hexEncode(name) << '\n';
-
+    out << hexEncode(ip) << '\t' << hexEncode(name) << '\t' << port << '\n';
     cout << "Contact added.\n";
 }
 
 void editContact(const string& oldName, const string& newName) {
-    if (newName.empty() ||
-        newName.find_first_of("\t\r\n") != string::npos) {
+    if (newName.empty() || newName.find_first_of("\t\r\n") != string::npos) {
         cout << "Invalid username.\n";
         return;
     }
@@ -219,13 +254,12 @@ void editContact(const string& oldName, const string& newName) {
 
     while (getline(in, line)) {
         auto v = split(line, '\t');
-
         if (v.size() >= 2 && hexDecode(v[1]) == oldName) {
             v[1] = hexEncode(newName);
             line = v[0] + "\t" + v[1];
+            if (v.size() >= 3) line += "\t" + v[2];
             found = true;
         }
-
         lines.push_back(line);
     }
 
@@ -235,11 +269,66 @@ void editContact(const string& oldName, const string& newName) {
     }
 
     ofstream out(CONTACTS);
-
-    for (const auto& l : lines)
-        out << l << '\n';
-
+    for (const auto& item : lines) out << item << '\n';
     cout << "Contact updated.\n";
+}
+
+void editContactIP(const string& oldIP, const string& newIP) {
+    int family = ipFamily(newIP);
+    if (family == AF_UNSPEC || ipFamily(oldIP) != family) {
+        cout << "Invalid IP or IP version mismatch.\n";
+        return;
+    }
+
+    ifstream in(CONTACTS);
+    vector<string> lines;
+    string line;
+    bool found = false;
+
+    while (getline(in, line)) {
+        auto v = split(line, '\t');
+        if (!v.empty() && hexDecode(v[0]) == oldIP) {
+            v[0] = hexEncode(newIP);
+            line = v[0];
+            for (size_t i = 1; i < v.size(); ++i) line += "\t" + v[i];
+            found = true;
+        }
+        lines.push_back(line);
+    }
+
+    if (!found) {
+        cout << "Contact IP not found.\n";
+        return;
+    }
+
+    ofstream out(CONTACTS);
+    for (const auto& item : lines) out << item << '\n';
+    cout << "Contact IP updated.\n";
+}
+
+void deleteMember(const string& name) {
+    ifstream in(CONTACTS);
+    vector<string> lines;
+    string line;
+    bool found = false;
+
+    while (getline(in, line)) {
+        auto v = split(line, '\t');
+        if (v.size() >= 2 && hexDecode(v[1]) == name) {
+            found = true;
+            continue;
+        }
+        lines.push_back(line);
+    }
+
+    if (!found) {
+        cout << "Contact not found.\n";
+        return;
+    }
+
+    ofstream out(CONTACTS);
+    for (const auto& item : lines) out << item << '\n';
+    cout << "Contact deleted.\n";
 }
 
 void listMembers() {
@@ -250,10 +339,14 @@ void listMembers() {
 
     while (getline(in, line)) {
         auto v = split(line, '\t');
-
-        if (v.size() >= 2)
-            cout << hexDecode(v[1]) << "  "
-                 << hexDecode(v[0]) << '\n';
+        if (v.size() >= 2) {
+            int port = 8765;
+            if (v.size() >= 3) parsePort(v[2], port);
+            string ip = hexDecode(v[0]);
+            cout << hexDecode(v[1]) << "  " << ip
+                 << "  IPv" << (ipFamily(ip) == AF_INET6 ? "6" : "4")
+                 << "  port " << port << '\n';
+        }
     }
 }
 
@@ -303,6 +396,7 @@ bool sendAll(int fd, const string& data) {
 
 bool sendMail(
     const string& ip,
+    int portNumber,
     const string& head,
     const string& content
 ) {
@@ -311,7 +405,7 @@ bool sendMail(
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
 
-    string port = "8765";
+    string port = to_string(portNumber);
 
     if (getaddrinfo(ip.c_str(), port.c_str(), &hints, &result) != 0) {
         cout << "Mail bounced: invalid address.\n";
@@ -564,43 +658,40 @@ void handleClient(int fd) {
     respond(fd, 201, "{\"status\":\"accepted\"}");
 }
 
-void serverLoop(int port) {
-    int server = socket(AF_INET6, SOCK_STREAM, 0);
+void serverLoop(int server) {
+    while (true) {
+        int client = accept(server, nullptr, nullptr);
+        if (client < 0) continue;
+        handleClient(client);
+        close(client);
+    }
+}
 
-    if (server >= 0) {
-        int reuse = 1;
-        int ipv6Only = 0;
+int createServerSocket(const string& ipType, int port) {
+    int family = ipType == "4" ? AF_INET : AF_INET6;
+    int server = socket(family, SOCK_STREAM, 0);
+    if (server < 0) return -1;
 
-        setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    int reuse = 1;
+    setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
+    if (family == AF_INET6) {
+        int ipv6Only = ipType == "6" ? 1 : 0;
         if (setsockopt(server, IPPROTO_IPV6, IPV6_V6ONLY, &ipv6Only, sizeof(ipv6Only)) < 0) {
             close(server);
-            server = -1;
+            return -1;
         }
 
-        if (server >= 0) {
-            sockaddr_in6 address{};
-            address.sin6_family = AF_INET6;
-            address.sin6_addr = in6addr_any;
-            address.sin6_port = htons(port);
+        sockaddr_in6 address{};
+        address.sin6_family = AF_INET6;
+        address.sin6_addr = in6addr_any;
+        address.sin6_port = htons(port);
 
-            if (::bind(server, (sockaddr*)&address, sizeof(address)) < 0) {
-                close(server);
-                server = -1;
-            }
+        if (::bind(server, (sockaddr*)&address, sizeof(address)) < 0) {
+            close(server);
+            return -1;
         }
-    }
-
-    // Fall back to an IPv4-only listener if dual-stack IPv6 is unavailable.
-    if (server < 0) {
-        server = socket(AF_INET, SOCK_STREAM, 0);
-
-        if (server < 0)
-            _exit(1);
-
-        int reuse = 1;
-        setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-
+    } else {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = INADDR_ANY;
@@ -608,82 +699,96 @@ void serverLoop(int port) {
 
         if (::bind(server, (sockaddr*)&address, sizeof(address)) < 0) {
             close(server);
-            _exit(1);
+            return -1;
         }
     }
 
-    if (listen(server, 20) < 0)
-        _exit(1);
-
-    while (true) {
-        int client = accept(server, nullptr, nullptr);
-
-        if (client < 0)
-            continue;
-
-        handleClient(client);
-        close(client);
+    if (listen(server, 20) < 0) {
+        close(server);
+        return -1;
     }
+
+    return server;
 }
 
-void runServer(const string& portText) {
-    int port;
-
-    try {
-        port = stoi(portText);
-    } catch (...) {
-        cout << "Port must be a number.\n";
+void runServer(const string& ipType, const string& portText) {
+    if (ipType != "4" && ipType != "6" && ipType != "dual") {
+        cout << "IPvType must be 4, 6, or dual.\n";
         return;
     }
 
-    if (port < 1 || port > 65535) {
-        cout << "Invalid port.\n";
+    int port = 0;
+    if (!parsePort(portText, port)) {
+        cout << "Invalid port. Use a number from 1 to 65535.\n";
         return;
     }
 
     if (fs::exists(PIDFILE)) {
         ifstream in(PIDFILE);
         int oldPID = 0;
-
         in >> oldPID;
-
         if (oldPID > 0 && kill(oldPID, 0) == 0) {
             cout << "Server is already running.\n";
             return;
         }
     }
 
-    pid_t pid = fork();
+    int server = createServerSocket(ipType, port);
+    if (server < 0) {
+        cout << "Cannot bind requested IPv" << (ipType == "4" ? "4" : ipType == "6" ? "6" : "4 + IPv6")
+             << " listener on port " << port << ".\n";
+        return;
+    }
 
+    pid_t pid = fork();
     if (pid < 0) {
+        close(server);
         cout << "Cannot start server.\n";
         return;
     }
 
     if (pid > 0) {
+        close(server);
         ofstream out(PIDFILE);
         out << pid;
-
-        cout << "pmail server started on port "
-             << port << "\n";
-
+        ofstream info(SERVERINFO);
+        info << ipType << '\n' << port << '\n';
+        cout << "pmail server started: " << ipType << " on port " << port << ".\n";
         return;
     }
 
     setsid();
-
     int nullfd = open("/dev/null", O_RDWR);
-
     if (nullfd >= 0) {
         dup2(nullfd, STDIN_FILENO);
         dup2(nullfd, STDOUT_FILENO);
         dup2(nullfd, STDERR_FILENO);
-
-        if (nullfd > STDERR_FILENO)
-            close(nullfd);
+        if (nullfd > STDERR_FILENO) close(nullfd);
     }
 
-    serverLoop(port);
+    serverLoop(server);
+}
+
+void showWhere() {
+    ifstream pidFile(PIDFILE);
+    int pid = 0;
+    pidFile >> pid;
+
+    if (pid <= 0 || kill(pid, 0) != 0) {
+        cout << "Pmail server is not running.\n";
+        return;
+    }
+
+    ifstream info(SERVERINFO);
+    string type, port;
+    getline(info, type);
+    getline(info, port);
+
+    cout << "Pmail server is running\n"
+         << "IPvType: " << (type.empty() ? "unknown" : type) << '\n'
+         << "Port: " << (port.empty() ? "unknown" : port) << '\n'
+         << "PID: " << pid << '\n'
+         << "Bind: " << (type == "4" ? "0.0.0.0" : type == "6" ? "::" : "0.0.0.0 + :: (dual-stack)") << '\n';
 }
 
 void closeServer() {
@@ -700,6 +805,7 @@ void closeServer() {
 
     kill(pid, SIGTERM);
     fs::remove(PIDFILE);
+    fs::remove(SERVERINFO);
 
     cout << "Server closed.\n";
 }
@@ -708,6 +814,7 @@ long long parseDuration(string s) {
     if (s.empty())
         return 0;
 
+    if (!s.empty() && s.front() == '-') s.erase(s.begin());
     char unit = s.back();
     s.pop_back();
 
@@ -810,29 +917,28 @@ void notification(const string& mode) {
 void help() {
     cout <<
     "pmail - Personal IP Mail\n\n"
-
     "General:\n"
-    "  pmail -v\n"
-    "  pmail -h\n\n"
-
+    "  pmail --help | -help | -h\n"
+    "  pmail --version | -ver | -v\n"
+    "  pmail -where (alias: -whare)\n\n"
     "Mail:\n"
     "  pmail \"username\" \"header\" \"content\"\n"
+    "  pmail -n <4|6> <IP> <port> \"header\" \"content\"\n"
     "  pmail -ls -inbox\n"
     "  pmail -ls -inbox -new\n"
-    "  pmail -ls -inbox 1h\n"
+    "  pmail -ls -inbox -30m   (also: 2h, 7d, 60s)\n"
     "  pmail -del \"mailID\"\n\n"
-
     "Contacts:\n"
-    "  pmail -ls -member\n"
-    "  pmail -add \"IP\" \"username\"\n"
-    "  pmail -edit \"old\" \"new\"\n\n"
-
+    "  pmail -ls -mem\n"
+    "  pmail -add <4|6> <IP> <port> \"username\"\n"
+    "  pmail -edit -member \"old_name\" \"new_name\"\n"
+    "  pmail -edit -member -ip \"old_ip\" \"new_ip\"\n"
+    "  pmail -del -member \"name\"\n\n"
     "Server:\n"
-    "  pmail -run \"port\"\n"
+    "  pmail -run <4|6|dual> <port>\n"
     "  pmail -close\n"
-    "  pmail -noti -on\n"
-    "  pmail -noti -off\n\n"
-
+    "  pmail -noti -on | -off\n\n"
+    "dual accepts IPv4 and IPv6 on the same port.\n"
     "Time units: s, m, h, d\n";
 }
 
@@ -846,32 +952,39 @@ int main(int argc, char* argv[]) {
 
     string cmd = argv[1];
 
-    if (
-        cmd == "--version" ||
-        cmd == "-version" ||
-        cmd == "-ver" ||
-        cmd == "-v"
-    ) {
-        cout << "pmail v1.0.0\n";
+    if (cmd == "--version" || cmd == "-version" || cmd == "-ver" || cmd == "-v") {
+        cout << "pmail v1.1.0\n";
         return 0;
     }
 
-    if (
-        cmd == "--help" ||
-        cmd == "-help" ||
-        cmd == "-h"
-    ) {
+    if (cmd == "--help" || cmd == "-help" || cmd == "-h") {
         help();
         return 0;
     }
 
-    if (cmd == "-add" && argc == 4) {
-        addContact(argv[2], argv[3]);
+    if (cmd == "-where" || cmd == "-whare") {
+        showWhere();
         return 0;
     }
 
-    if (cmd == "-edit" && argc == 4) {
-        editContact(argv[2], argv[3]);
+    if (cmd == "-add" && argc == 6) {
+        addContact(argv[2], argv[3], argv[4], argv[5]);
+        return 0;
+    }
+
+    if (cmd == "-edit" && argc == 5 && string(argv[2]) == "-member") {
+        editContact(argv[3], argv[4]);
+        return 0;
+    }
+
+    if (cmd == "-edit" && argc == 6 && string(argv[2]) == "-member" &&
+        string(argv[3]) == "-ip") {
+        editContactIP(argv[4], argv[5]);
+        return 0;
+    }
+
+    if (cmd == "-del" && argc == 4 && string(argv[2]) == "-member") {
+        deleteMember(argv[3]);
         return 0;
     }
 
@@ -885,41 +998,39 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    if (cmd == "-run" && argc == 3) {
-        runServer(argv[2]);
+    if (cmd == "-run" && argc == 4) {
+        runServer(argv[2], argv[3]);
         return 0;
     }
 
     if (cmd == "-noti" && argc == 3) {
         string mode = argv[2];
-
-        if (mode == "-on")
-            notification("on");
-        else if (mode == "-off")
-            notification("off");
-        else
-            notification("");
-
+        if (mode == "-on") notification("on");
+        else if (mode == "-off") notification("off");
+        else notification("");
         return 0;
     }
 
     if (cmd == "-ls" && argc >= 3) {
-        if (string(argv[2]) == "-member") {
+        string target = argv[2];
+
+        if (target == "-mem" || target == "-member") {
             listMembers();
             return 0;
         }
 
-        if (string(argv[2]) == "-inbox") {
-            bool onlyNew =
-                argc >= 4 && string(argv[3]) == "-new";
-
+        if (target == "-inbox") {
+            bool onlyNew = false;
             long long duration = 0;
 
-            if (argc >= 4 && !onlyNew)
-                duration = parseDuration(argv[3]);
+            if (argc >= 4) {
+                string arg = argv[3];
+                if (arg == "-new") onlyNew = true;
+                else duration = parseDuration(arg);
+            }
 
             if (duration < 0) {
-                cout << "Invalid time. Use 30m, 2h, 7d.\n";
+                cout << "Invalid time. Use -30m, 2h, 7d, or 60s.\n";
                 return 1;
             }
 
@@ -928,15 +1039,28 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (argc == 4 && cmd[0] != '-') {
-        string ip = resolve(cmd);
+    if (cmd == "-n" && argc == 7) {
+        string type = argv[2];
+        string ip = argv[3];
+        int port = 0;
+        int expected = type == "4" ? AF_INET : type == "6" ? AF_INET6 : AF_UNSPEC;
 
-        if (ip.empty()) {
-            cout << "Mail bounced: contact not found.\n";
+        if (expected == AF_UNSPEC || ipFamily(ip) != expected || !parsePort(argv[4], port)) {
+            cout << "Invalid IPvType, IP, or port.\n";
             return 1;
         }
 
-        return sendMail(ip, argv[2], argv[3]) ? 0 : 1;
+        return sendMail(ip, port, argv[5], argv[6]) ? 0 : 1;
+    }
+
+    if (argc == 4 && cmd[0] != '-') {
+        Contact contact;
+        if (!loadContact(cmd, contact)) {
+            cout << "Mail bounced: contact not found or invalid.\n";
+            return 1;
+        }
+
+        return sendMail(contact.ip, contact.port, argv[2], argv[3]) ? 0 : 1;
     }
 
     help();
