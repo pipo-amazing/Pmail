@@ -11,6 +11,7 @@
 #include <csignal>
 #include <atomic>
 #include <algorithm>
+#include <iterator>
 
 #include <unistd.h>
 #include <fcntl.h>
@@ -1129,7 +1130,7 @@ int main(int argc, char* argv[]) {
     string cmd = argv[1];
 
     if (cmd == "--version" || cmd == "-version" || cmd == "-ver" || cmd == "-v") {
-        cout << "pmail v-1.2.0\n";
+        cout << "pmail v-1.3.0\n";
         return 0;
     }
 
