@@ -975,6 +975,43 @@ void listInbox(bool onlyNew, long long duration) {
     cout << DIM << "  Open a message: pmail -open <mailID>" << RESET << '\n';
 }
 
+vector<string> inboxSnapshot() {
+    vector<string> snapshot;
+
+    for (const auto& entry : fs::directory_iterator(INBOX)) {
+        if (entry.path().extension() != ".mail") continue;
+
+        ifstream in(entry.path(), ios::binary);
+        string content((istreambuf_iterator<char>(in)), istreambuf_iterator<char>());
+        snapshot.push_back(entry.path().filename().string() + "\\n" + content);
+    }
+
+    sort(snapshot.begin(), snapshot.end());
+    return snapshot;
+}
+
+void waitInbox() {
+    vector<string> previous = inboxSnapshot();
+
+    cout << "\\033[2J\\033[H";
+    listInbox(false, 0);
+    cout << DIM << "  Waiting for new mail... Press Ctrl+C to exit." << RESET << '\\n';
+    cout.flush();
+
+    while (true) {
+        usleep(500000);
+
+        vector<string> current = inboxSnapshot();
+        if (current == previous) continue;
+
+        previous = current;
+        cout << "\\033[2J\\033[H";
+        listInbox(false, 0);
+        cout << DIM << "  Waiting for new mail... Press Ctrl+C to exit." << RESET << '\\n';
+        cout.flush();
+    }
+}
+
 void openMail(const string& mailID) {
     fs::path path = fs::path(INBOX) / (mailID + ".mail");
     if (!fs::exists(path)) {
@@ -1133,6 +1170,11 @@ int main(int argc, char* argv[]) {
 
     if (cmd == "-open" && argc == 3) {
         openMail(argv[2]);
+        return 0;
+    }
+
+    if (cmd == "-wait" && argc == 2) {
+        waitInbox();
         return 0;
     }
 
