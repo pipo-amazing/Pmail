@@ -89,7 +89,7 @@ string jsonEscape(const string& s) {
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
+            case '\n': out += "\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
             default: out += c;
@@ -983,7 +983,7 @@ vector<string> inboxSnapshot() {
 
         ifstream in(entry.path(), ios::binary);
         string content((istreambuf_iterator<char>(in)), istreambuf_iterator<char>());
-        snapshot.push_back(entry.path().filename().string() + "\\n" + content);
+        snapshot.push_back(entry.path().filename().string() + "\n" + content);
     }
 
     sort(snapshot.begin(), snapshot.end());
@@ -993,9 +993,9 @@ vector<string> inboxSnapshot() {
 void waitInbox() {
     vector<string> previous = inboxSnapshot();
 
-    cout << "\\033[2J\\033[H";
+    cout << "\033[2J\033[H";
     listInbox(false, 0);
-    cout << DIM << "  Waiting for new mail... Press Ctrl+C to exit." << RESET << '\\n';
+    cout << DIM << "  Waiting for new mail... Press Ctrl+C to exit." << RESET << '\n';
     cout.flush();
 
     while (true) {
@@ -1005,9 +1005,9 @@ void waitInbox() {
         if (current == previous) continue;
 
         previous = current;
-        cout << "\\033[2J\\033[H";
+        cout << "\033[2J\033[H";
         listInbox(false, 0);
-        cout << DIM << "  Waiting for new mail... Press Ctrl+C to exit." << RESET << '\\n';
+        cout << DIM << "  Waiting for new mail... Press Ctrl+C to exit." << RESET << '\n';
         cout.flush();
     }
 }
@@ -1099,6 +1099,7 @@ void help() {
     "  pmail \"username\" \"header\" \"content\"\n"
     "  pmail -n <4|6> <IP> <port> \"header\" \"content\"\n"
     "  pmail -ls -inbox\n"
+    "  pmail -wait\n"
     "  pmail -ls -inbox -new\n"
     "  pmail -ls -inbox -30m   (also: 2h, 7d, 60s)\n"
     "  pmail -open <mailID>\n"
