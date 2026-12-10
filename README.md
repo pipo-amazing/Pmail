@@ -39,6 +39,44 @@ chmod +x install.sh
 
 Make sure `~/.local/bin` is in your PATH.
 
+
+### Windows
+
+> **Note:** Native Windows installation is not supported yet. Use **WSL 2** to run pmail on Windows.
+
+1. Open **PowerShell as Administrator** and install Ubuntu on WSL 2:
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+2. Restart Windows if requested, then open **Ubuntu** from the Start menu and finish the first-time setup.
+
+3. In the Ubuntu terminal, install the build tools:
+
+```bash
+sudo apt update
+sudo apt install -y git g++
+```
+
+4. Clone and install pmail:
+
+```bash
+git clone https://github.com/pipo-amazing/Pmail.git
+cd Pmail
+chmod +x install.sh
+./install.sh
+```
+
+5. Verify the installation:
+
+```bash
+pmail --version
+pmail --help
+```
+
+Run all `pmail` commands from the Ubuntu (WSL) terminal, not from Command Prompt or PowerShell.
+
 ## Usage
 
 ### General
