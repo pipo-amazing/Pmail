@@ -1091,7 +1091,7 @@ int main(int argc, char* argv[]) {
     string cmd = argv[1];
 
     if (cmd == "--version" || cmd == "-version" || cmd == "-ver" || cmd == "-v") {
-        cout << "pmail v1.1.0\n";
+        cout << "pmail v-1.2.0\n";
         return 0;
     }
 
