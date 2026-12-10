@@ -275,8 +275,8 @@ void editContact(const string& oldName, const string& newName) {
 
 void editContactIP(const string& oldIP, const string& newIP) {
     int family = ipFamily(newIP);
-    if (family == AF_UNSPEC || ipFamily(oldIP) != family) {
-        cout << "Invalid IP or IP version mismatch.\n";
+    if (family == AF_UNSPEC || ipFamily(oldIP) == AF_UNSPEC) {
+        cout << "Invalid old or new IP address.\n";
         return;
     }
 
