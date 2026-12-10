@@ -837,7 +837,8 @@ long long parseDurationParts(string unit, string amount) {
     try {
         size_t used = 0;
         long long n = stoll(amount, &used);
-        if (used != amount.size() || n < 0) return -1;
+        if (used != amount.size()) return -1;
+        if (n < 0) n = -n;
         if (unit == "s") return n;
         if (unit == "m") return n * 60;
         if (unit == "h") return n * 3600;
