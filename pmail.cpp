@@ -1,0 +1,917 @@
+
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <filesystem>
+#include <ctime>
+#include <cstdlib>
+#include <cstring>
+#include <csignal>
+#include <atomic>
+#include <algorithm>
+
+#include <unistd.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+using namespace std;
+namespace fs = std::filesystem;
+
+const string HOME = getenv("HOME") ? getenv("HOME") : ".";
+const string DIR = HOME + "/.pmail";
+const string CONTACTS = DIR + "/contacts.txt";
+const string INBOX = DIR + "/inbox";
+const string PIDFILE = DIR + "/server.pid";
+const string NOTIFY = DIR + "/notify";
+
+atomic<int> mailCounter(0);
+
+void setup() {
+    fs::create_directories(INBOX);
+
+    if (!fs::exists(CONTACTS))
+        ofstream(CONTACTS);
+
+    if (!fs::exists(NOTIFY))
+        ofstream(NOTIFY) << "off";
+}
+
+string hexEncode(const string& s) {
+    const char* h = "0123456789ABCDEF";
+    string out;
+
+    for (unsigned char c : s) {
+        out += h[c >> 4];
+        out += h[c & 15];
+    }
+
+    return out;
+}
+
+string hexDecode(const string& s) {
+    string out;
+
+    for (size_t i = 0; i + 1 < s.size(); i += 2) {
+        try {
+            out += char(stoi(s.substr(i, 2), nullptr, 16));
+        } catch (...) {
+            return "";
+        }
+    }
+
+    return out;
+}
+
+vector<string> split(const string& s, char delimiter) {
+    vector<string> result;
+    string item;
+    stringstream ss(s);
+
+    while (getline(ss, item, delimiter))
+        result.push_back(item);
+
+    return result;
+}
+
+string jsonEscape(const string& s) {
+    string out;
+
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out += c;
+        }
+    }
+
+    return out;
+}
+
+string jsonGet(const string& json, const string& key) {
+    string marker = "\"" + key + "\"";
+    size_t p = json.find(marker);
+
+    if (p == string::npos) return "";
+
+    p = json.find(':', p + marker.size());
+    if (p == string::npos) return "";
+
+    p = json.find('"', p + 1);
+    if (p == string::npos) return "";
+
+    string out;
+    bool escaped = false;
+
+    for (size_t i = p + 1; i < json.size(); ++i) {
+        char c = json[i];
+
+        if (escaped) {
+            switch (c) {
+                case 'n': out += '\n'; break;
+                case 'r': out += '\r'; break;
+                case 't': out += '\t'; break;
+                default: out += c;
+            }
+
+            escaped = false;
+        }
+        else if (c == '\\') {
+            escaped = true;
+        }
+        else if (c == '"') {
+            return out;
+        }
+        else {
+            out += c;
+        }
+    }
+
+    return "";
+}
+
+string now() {
+    return to_string((long long)time(nullptr));
+}
+
+string timeAgo(long long seconds) {
+    if (seconds < 60)
+        return to_string(seconds) + "s ago";
+
+    if (seconds < 3600)
+        return to_string(seconds / 60) + "m ago";
+
+    if (seconds < 86400)
+        return to_string(seconds / 3600) + "h ago";
+
+    return to_string(seconds / 86400) + "d ago";
+}
+
+string resolve(const string& username) {
+    ifstream file(CONTACTS);
+    string line;
+
+    while (getline(file, line)) {
+        auto v = split(line, '\t');
+
+        if (v.size() >= 2 && hexDecode(v[1]) == username)
+            return hexDecode(v[0]);
+    }
+
+    return "";
+}
+
+bool validIP(const string& ip) {
+    sockaddr_in sa{};
+
+    return inet_pton(AF_INET, ip.c_str(), &sa.sin_addr) == 1;
+}
+
+void addContact(const string& ip, const string& name) {
+    if (!validIP(ip) || name.empty() ||
+        name.find_first_of("\t\r\n") != string::npos) {
+        cout << "Invalid IP or username.\n";
+        return;
+    }
+
+    ifstream in(CONTACTS);
+    string line;
+
+    while (getline(in, line)) {
+        auto v = split(line, '\t');
+
+        if (v.size() >= 2 && hexDecode(v[1]) == name) {
+            cout << "Username already exists.\n";
+            return;
+        }
+    }
+
+    ofstream out(CONTACTS, ios::app);
+    out << hexEncode(ip) << '\t'
+        << hexEncode(name) << '\n';
+
+    cout << "Contact added.\n";
+}
+
+void editContact(const string& oldName, const string& newName) {
+    if (newName.empty() ||
+        newName.find_first_of("\t\r\n") != string::npos) {
+        cout << "Invalid username.\n";
+        return;
+    }
+
+    ifstream in(CONTACTS);
+    vector<string> lines;
+    string line;
+    bool found = false;
+
+    while (getline(in, line)) {
+        auto v = split(line, '\t');
+
+        if (v.size() >= 2 && hexDecode(v[1]) == oldName) {
+            v[1] = hexEncode(newName);
+            line = v[0] + "\t" + v[1];
+            found = true;
+        }
+
+        lines.push_back(line);
+    }
+
+    if (!found) {
+        cout << "Contact not found.\n";
+        return;
+    }
+
+    ofstream out(CONTACTS);
+
+    for (const auto& l : lines)
+        out << l << '\n';
+
+    cout << "Contact updated.\n";
+}
+
+void listMembers() {
+    ifstream in(CONTACTS);
+    string line;
+
+    cout << "CONTACTS\n----------\n";
+
+    while (getline(in, line)) {
+        auto v = split(line, '\t');
+
+        if (v.size() >= 2)
+            cout << hexDecode(v[1]) << "  "
+                 << hexDecode(v[0]) << '\n';
+    }
+}
+
+string localIP(int fd) {
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+
+    if (getsockname(fd, (sockaddr*)&addr, &len) != 0)
+        return "";
+
+    char buffer[INET_ADDRSTRLEN]{};
+
+    inet_ntop(
+        AF_INET,
+        &addr.sin_addr,
+        buffer,
+        sizeof(buffer)
+    );
+
+    return buffer;
+}
+
+bool sendAll(int fd, const string& data) {
+    size_t sent = 0;
+
+    while (sent < data.size()) {
+        ssize_t n = send(
+            fd,
+            data.data() + sent,
+            data.size() - sent,
+            0
+        );
+
+        if (n <= 0)
+            return false;
+
+        sent += n;
+    }
+
+    return true;
+}
+
+bool sendMail(
+    const string& ip,
+    const string& head,
+    const string& content
+) {
+    addrinfo hints{}, *result = nullptr;
+
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+
+    string port = "8765";
+
+    if (getaddrinfo(ip.c_str(), port.c_str(), &hints, &result) != 0)
+        return false;
+
+    int fd = socket(
+        result->ai_family,
+        result->ai_socktype,
+        0
+    );
+
+    if (fd < 0) {
+        freeaddrinfo(result);
+        return false;
+    }
+
+    timeval timeout{8, 0};
+
+    setsockopt(
+        fd,
+        SOL_SOCKET,
+        SO_RCVTIMEO,
+        &timeout,
+        sizeof(timeout)
+    );
+
+    setsockopt(
+        fd,
+        SOL_SOCKET,
+        SO_SNDTIMEO,
+        &timeout,
+        sizeof(timeout)
+    );
+
+    bool connected = connect(
+        fd,
+        result->ai_addr,
+        result->ai_addrlen
+    ) == 0;
+
+    freeaddrinfo(result);
+
+    if (!connected) {
+        close(fd);
+        cout << "Mail bounced: connection failed.\n";
+        return false;
+    }
+
+    string body =
+        "{\"head\":\"" + jsonEscape(head) +
+        "\",\"content\":\"" + jsonEscape(content) +
+        "\",\"sender-ip\":\"" + jsonEscape(localIP(fd)) +
+        "\",\"time\":\"" + now() + "\"}";
+
+    string request =
+        "POST /mail HTTP/1.1\r\n"
+        "Host: " + ip + "\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: " + to_string(body.size()) + "\r\n"
+        "Connection: close\r\n\r\n" +
+        body;
+
+    bool sent = sendAll(fd, request);
+
+    char buffer[4096]{};
+    string response;
+
+    if (sent) {
+        while (true) {
+            ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
+
+            if (n <= 0)
+                break;
+
+            response.append(buffer, n);
+
+            if (response.size() > 65536)
+                break;
+        }
+    }
+
+    close(fd);
+
+    if (response.find(" 200 ") != string::npos ||
+        response.find(" 201 ") != string::npos) {
+        cout << "Mail delivered.\n";
+        return true;
+    }
+
+    cout << "Mail bounced: recipient did not accept the request.\n";
+    return false;
+}
+
+void saveMail(
+    const string& head,
+    const string& content,
+    const string& senderIP,
+    const string& timestamp
+) {
+    string id =
+        "M" + now() + "-" + to_string(++mailCounter);
+
+    string path = INBOX + "/" + id + ".mail";
+
+    ofstream out(path);
+
+    out << id << '\n'
+        << hexEncode(head) << '\n'
+        << hexEncode(content) << '\n'
+        << hexEncode(senderIP) << '\n'
+        << timestamp << '\n'
+        << "new\n";
+
+    out.close();
+
+    ifstream notify(NOTIFY);
+    string mode;
+    notify >> mode;
+
+    if (mode == "on") {
+        cout << "\n[NEW MAIL] " << id << "\n";
+        cout << "From: " << senderIP << "\n";
+        cout << "Header: " << head << "\n\n";
+        cout.flush();
+    }
+}
+
+string readRequest(int fd) {
+    string data;
+    char buffer[4096];
+
+    while (data.find("\r\n\r\n") == string::npos) {
+        ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
+
+        if (n <= 0)
+            return "";
+
+        data.append(buffer, n);
+
+        if (data.size() > 65536)
+            return "";
+    }
+
+    size_t headerEnd = data.find("\r\n\r\n");
+
+    string headers = data.substr(0, headerEnd + 4);
+
+    size_t p = headers.find("Content-Length:");
+
+    if (p == string::npos)
+        p = headers.find("content-length:");
+
+    size_t length = 0;
+
+    if (p != string::npos) {
+        p = headers.find(':', p);
+        length = stoul(headers.substr(p + 1));
+    }
+
+    size_t bodyStart = headerEnd + 4;
+
+    while (data.size() - bodyStart < length) {
+        ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
+
+        if (n <= 0)
+            return "";
+
+        data.append(buffer, n);
+
+        if (data.size() > 1024 * 1024)
+            return "";
+    }
+
+    return data;
+}
+
+void respond(int fd, int status, const string& body) {
+    string label =
+        status == 201 ? "Created" :
+        status == 400 ? "Bad Request" :
+        status == 404 ? "Not Found" :
+        "OK";
+
+    string response =
+        "HTTP/1.1 " + to_string(status) + " " + label + "\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: " + to_string(body.size()) + "\r\n"
+        "Connection: close\r\n\r\n" +
+        body;
+
+    sendAll(fd, response);
+}
+
+void handleClient(int fd) {
+    string request = readRequest(fd);
+
+    if (request.empty()) {
+        respond(fd, 400, "{}");
+        return;
+    }
+
+    size_t bodyPos = request.find("\r\n\r\n");
+
+    if (bodyPos == string::npos) {
+        respond(fd, 400, "{}");
+        return;
+    }
+
+    size_t lineEnd = request.find("\r\n");
+    string firstLine = request.substr(0, lineEnd);
+
+    string body = request.substr(bodyPos + 4);
+
+    if (firstLine.find("POST /mail ") != 0) {
+        respond(fd, 404, "{}");
+        return;
+    }
+
+    string head = jsonGet(body, "head");
+    string content = jsonGet(body, "content");
+    string timestamp = jsonGet(body, "time");
+
+    if (head.empty() || timestamp.empty()) {
+        respond(fd, 400, "{}");
+        return;
+    }
+
+    sockaddr_in peer{};
+    socklen_t peerLen = sizeof(peer);
+    string senderIP;
+
+    if (getpeername(
+        fd,
+        (sockaddr*)&peer,
+        &peerLen
+    ) == 0) {
+        char ip[INET_ADDRSTRLEN]{};
+
+        inet_ntop(
+            AF_INET,
+            &peer.sin_addr,
+            ip,
+            sizeof(ip)
+        );
+
+        senderIP = ip;
+    }
+
+    saveMail(head, content, senderIP, timestamp);
+
+    respond(fd, 201, "{\"status\":\"accepted\"}");
+}
+
+void serverLoop(int port) {
+    int server = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (server < 0)
+        _exit(1);
+
+    int reuse = 1;
+
+    setsockopt(
+        server,
+        SOL_SOCKET,
+        SO_REUSEADDR,
+        &reuse,
+        sizeof(reuse)
+    );
+
+    sockaddr_in address{};
+
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = INADDR_ANY;
+    address.sin_port = htons(port);
+
+    if (bind(
+        server,
+        (sockaddr*)&address,
+        sizeof(address)
+    ) < 0)
+        _exit(1);
+
+    if (listen(server, 20) < 0)
+        _exit(1);
+
+    while (true) {
+        int client = accept(server, nullptr, nullptr);
+
+        if (client < 0)
+            continue;
+
+        handleClient(client);
+        close(client);
+    }
+}
+
+void runServer(const string& portText) {
+    int port;
+
+    try {
+        port = stoi(portText);
+    } catch (...) {
+        cout << "Port must be a number.\n";
+        return;
+    }
+
+    if (port < 1 || port > 65535) {
+        cout << "Invalid port.\n";
+        return;
+    }
+
+    if (fs::exists(PIDFILE)) {
+        ifstream in(PIDFILE);
+        int oldPID = 0;
+
+        in >> oldPID;
+
+        if (oldPID > 0 && kill(oldPID, 0) == 0) {
+            cout << "Server is already running.\n";
+            return;
+        }
+    }
+
+    pid_t pid = fork();
+
+    if (pid < 0) {
+        cout << "Cannot start server.\n";
+        return;
+    }
+
+    if (pid > 0) {
+        ofstream out(PIDFILE);
+        out << pid;
+
+        cout << "pmail server started on port "
+             << port << "\n";
+
+        return;
+    }
+
+    setsid();
+
+    int nullfd = open("/dev/null", O_RDWR);
+
+    if (nullfd >= 0) {
+        dup2(nullfd, STDIN_FILENO);
+        dup2(nullfd, STDOUT_FILENO);
+        dup2(nullfd, STDERR_FILENO);
+
+        if (nullfd > STDERR_FILENO)
+            close(nullfd);
+    }
+
+    serverLoop(port);
+}
+
+void closeServer() {
+    ifstream in(PIDFILE);
+
+    int pid = 0;
+    in >> pid;
+
+    if (pid <= 0 || kill(pid, 0) != 0) {
+        fs::remove(PIDFILE);
+        cout << "Server is not running.\n";
+        return;
+    }
+
+    kill(pid, SIGTERM);
+    fs::remove(PIDFILE);
+
+    cout << "Server closed.\n";
+}
+
+long long parseDuration(string s) {
+    if (s.empty())
+        return 0;
+
+    char unit = s.back();
+    s.pop_back();
+
+    try {
+        long long n = stoll(s);
+
+        if (unit == 's') return n;
+        if (unit == 'm') return n * 60;
+        if (unit == 'h') return n * 3600;
+        if (unit == 'd') return n * 86400;
+    } catch (...) {}
+
+    return -1;
+}
+
+void listInbox(bool onlyNew, long long duration) {
+    vector<fs::path> files;
+
+    for (auto& entry : fs::directory_iterator(INBOX)) {
+        if (entry.path().extension() == ".mail")
+            files.push_back(entry.path());
+    }
+
+    sort(files.begin(), files.end());
+
+    cout << "INBOX\n----------\n";
+
+    for (const auto& path : files) {
+        ifstream in(path);
+
+        string id, head, content, sender, timestamp, status;
+
+        getline(in, id);
+        getline(in, head);
+        getline(in, content);
+        getline(in, sender);
+        getline(in, timestamp);
+        getline(in, status);
+
+        if (onlyNew && status != "new")
+            continue;
+
+        long long t = 0;
+
+        try {
+            t = stoll(timestamp);
+        } catch (...) {}
+
+        if (duration > 0 &&
+            t < (long long)time(nullptr) - duration)
+            continue;
+
+        cout << "\nID: " << id
+             << "\nFrom: " << hexDecode(sender)
+             << "\nHeader: " << hexDecode(head)
+             << "\nContent: " << hexDecode(content)
+             << "\nTime: " << timeAgo(time(nullptr) - t)
+             << "\nStatus: " << status << "\n";
+
+        if (status == "new") {
+            in.close();
+
+            ofstream out(path, ios::trunc);
+
+            out << id << '\n'
+                << head << '\n'
+                << content << '\n'
+                << sender << '\n'
+                << timestamp << '\n'
+                << "read\n";
+        }
+    }
+}
+
+void deleteMail(const string& id) {
+    fs::path path = fs::path(INBOX) / (id + ".mail");
+
+    if (!fs::exists(path)) {
+        cout << "Mail not found.\n";
+        return;
+    }
+
+    fs::remove(path);
+
+    cout << "Mail deleted successfully.\n";
+}
+
+void notification(const string& mode) {
+    if (mode != "on" && mode != "off") {
+        cout << "Use: pmail -noti -on or -off\n";
+        return;
+    }
+
+    ofstream out(NOTIFY);
+    out << mode;
+
+    cout << "Notification " << mode << ".\n";
+}
+
+void help() {
+    cout <<
+    "pmail - Personal IP Mail\n\n"
+
+    "General:\n"
+    "  pmail -v\n"
+    "  pmail -h\n\n"
+
+    "Mail:\n"
+    "  pmail \"username\" \"header\" \"content\"\n"
+    "  pmail -ls -inbox\n"
+    "  pmail -ls -inbox -new\n"
+    "  pmail -ls -inbox 1h\n"
+    "  pmail -del \"mailID\"\n\n"
+
+    "Contacts:\n"
+    "  pmail -ls -member\n"
+    "  pmail -add \"IP\" \"username\"\n"
+    "  pmail -edit \"old\" \"new\"\n\n"
+
+    "Server:\n"
+    "  pmail -run \"port\"\n"
+    "  pmail -close\n"
+    "  pmail -noti -on\n"
+    "  pmail -noti -off\n\n"
+
+    "Time units: s, m, h, d\n";
+}
+
+int main(int argc, char* argv[]) {
+    setup();
+
+    if (argc < 2) {
+        help();
+        return 0;
+    }
+
+    string cmd = argv[1];
+
+    if (
+        cmd == "--version" ||
+        cmd == "-version" ||
+        cmd == "-ver" ||
+        cmd == "-v"
+    ) {
+        cout << "pmail v1.0.0\n";
+        return 0;
+    }
+
+    if (
+        cmd == "--help" ||
+        cmd == "-help" ||
+        cmd == "-h"
+    ) {
+        help();
+        return 0;
+    }
+
+    if (cmd == "-add" && argc == 4) {
+        addContact(argv[2], argv[3]);
+        return 0;
+    }
+
+    if (cmd == "-edit" && argc == 4) {
+        editContact(argv[2], argv[3]);
+        return 0;
+    }
+
+    if (cmd == "-del" && argc == 3) {
+        deleteMail(argv[2]);
+        return 0;
+    }
+
+    if (cmd == "-close") {
+        closeServer();
+        return 0;
+    }
+
+    if (cmd == "-run" && argc == 3) {
+        runServer(argv[2]);
+        return 0;
+    }
+
+    if (cmd == "-noti" && argc == 3) {
+        string mode = argv[2];
+
+        if (mode == "-on")
+            notification("on");
+        else if (mode == "-off")
+            notification("off");
+        else
+            notification("");
+
+        return 0;
+    }
+
+    if (cmd == "-ls" && argc >= 3) {
+        if (string(argv[2]) == "-member") {
+            listMembers();
+            return 0;
+        }
+
+        if (string(argv[2]) == "-inbox") {
+            bool onlyNew =
+                argc >= 4 && string(argv[3]) == "-new";
+
+            long long duration = 0;
+
+            if (argc >= 4 && !onlyNew)
+                duration = parseDuration(argv[3]);
+
+            if (duration < 0) {
+                cout << "Invalid time. Use 30m, 2h, 7d.\n";
+                return 1;
+            }
+
+            listInbox(onlyNew, duration);
+            return 0;
+        }
+    }
+
+    if (argc == 4 && cmd[0] != '-') {
+        string ip = resolve(cmd);
+
+        if (ip.empty()) {
+            cout << "Mail bounced: contact not found.\n";
+            return 1;
+        }
+
+        return sendMail(ip, argv[2], argv[3]) ? 0 : 1;
+    }
+
+    help();
+    return 1;
+}
