@@ -811,22 +811,38 @@ void closeServer() {
 }
 
 long long parseDuration(string s) {
-    if (s.empty())
-        return 0;
+    if (s.empty()) return 0;
+    if (s.front() == '-') s.erase(s.begin());
+    if (s.size() < 2) return -1;
 
-    if (!s.empty() && s.front() == '-') s.erase(s.begin());
     char unit = s.back();
     s.pop_back();
 
     try {
-        long long n = stoll(s);
-
+        size_t used = 0;
+        long long n = stoll(s, &used);
+        if (used != s.size() || n < 0) return -1;
         if (unit == 's') return n;
         if (unit == 'm') return n * 60;
         if (unit == 'h') return n * 3600;
         if (unit == 'd') return n * 86400;
     } catch (...) {}
+    return -1;
+}
 
+long long parseDurationParts(string unit, string amount) {
+    if (!unit.empty() && unit.front() == '-') unit.erase(unit.begin());
+    if (unit.size() != 1) return -1;
+
+    try {
+        size_t used = 0;
+        long long n = stoll(amount, &used);
+        if (used != amount.size() || n < 0) return -1;
+        if (unit == "s") return n;
+        if (unit == "m") return n * 60;
+        if (unit == "h") return n * 3600;
+        if (unit == "d") return n * 86400;
+    } catch (...) {}
     return -1;
 }
 
@@ -1026,11 +1042,12 @@ int main(int argc, char* argv[]) {
             if (argc >= 4) {
                 string arg = argv[3];
                 if (arg == "-new") onlyNew = true;
+                else if (argc >= 5) duration = parseDurationParts(arg, argv[4]);
                 else duration = parseDuration(arg);
             }
 
             if (duration < 0) {
-                cout << "Invalid time. Use -30m, 2h, 7d, or 60s.\n";
+                cout << "Invalid time. Use -30m or separate unit and amount, e.g. -h -2.\n";
                 return 1;
             }
 
