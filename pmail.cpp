@@ -172,9 +172,11 @@ string resolve(const string& username) {
 }
 
 bool validIP(const string& ip) {
-    sockaddr_in sa{};
+    in_addr ipv4{};
+    in6_addr ipv6{};
 
-    return inet_pton(AF_INET, ip.c_str(), &sa.sin_addr) == 1;
+    return inet_pton(AF_INET, ip.c_str(), &ipv4) == 1 ||
+           inet_pton(AF_INET6, ip.c_str(), &ipv6) == 1;
 }
 
 void addContact(const string& ip, const string& name) {
@@ -256,20 +258,25 @@ void listMembers() {
 }
 
 string localIP(int fd) {
-    sockaddr_in addr{};
+    sockaddr_storage addr{};
     socklen_t len = sizeof(addr);
 
     if (getsockname(fd, (sockaddr*)&addr, &len) != 0)
         return "";
 
-    char buffer[INET_ADDRSTRLEN]{};
+    char buffer[INET6_ADDRSTRLEN]{};
 
-    inet_ntop(
-        AF_INET,
-        &addr.sin_addr,
-        buffer,
-        sizeof(buffer)
-    );
+    if (addr.ss_family == AF_INET) {
+        auto* ipv4 = (sockaddr_in*)&addr;
+        inet_ntop(AF_INET, &ipv4->sin_addr, buffer, sizeof(buffer));
+    }
+    else if (addr.ss_family == AF_INET6) {
+        auto* ipv6 = (sockaddr_in6*)&addr;
+        inet_ntop(AF_INET6, &ipv6->sin6_addr, buffer, sizeof(buffer));
+    }
+    else {
+        return "";
+    }
 
     return buffer;
 }
@@ -301,53 +308,43 @@ bool sendMail(
 ) {
     addrinfo hints{}, *result = nullptr;
 
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
 
     string port = "8765";
 
-    if (getaddrinfo(ip.c_str(), port.c_str(), &hints, &result) != 0)
-        return false;
-
-    int fd = socket(
-        result->ai_family,
-        result->ai_socktype,
-        0
-    );
-
-    if (fd < 0) {
-        freeaddrinfo(result);
+    if (getaddrinfo(ip.c_str(), port.c_str(), &hints, &result) != 0) {
+        cout << "Mail bounced: invalid address.\n";
         return false;
     }
 
-    timeval timeout{8, 0};
+    int fd = -1;
 
-    setsockopt(
-        fd,
-        SOL_SOCKET,
-        SO_RCVTIMEO,
-        &timeout,
-        sizeof(timeout)
-    );
+    for (addrinfo* address = result; address; address = address->ai_next) {
+        int candidate = socket(
+            address->ai_family,
+            address->ai_socktype,
+            address->ai_protocol
+        );
 
-    setsockopt(
-        fd,
-        SOL_SOCKET,
-        SO_SNDTIMEO,
-        &timeout,
-        sizeof(timeout)
-    );
+        if (candidate < 0)
+            continue;
 
-    bool connected = connect(
-        fd,
-        result->ai_addr,
-        result->ai_addrlen
-    ) == 0;
+        timeval timeout{8, 0};
+        setsockopt(candidate, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(candidate, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+
+        if (connect(candidate, address->ai_addr, address->ai_addrlen) == 0) {
+            fd = candidate;
+            break;
+        }
+
+        close(candidate);
+    }
 
     freeaddrinfo(result);
 
-    if (!connected) {
-        close(fd);
+    if (fd < 0) {
         cout << "Mail bounced: connection failed.\n";
         return false;
     }
@@ -531,7 +528,7 @@ void handleClient(int fd) {
         return;
     }
 
-    sockaddr_in peer{};
+    sockaddr_storage peer{};
     socklen_t peerLen = sizeof(peer);
     string senderIP;
 
@@ -540,14 +537,24 @@ void handleClient(int fd) {
         (sockaddr*)&peer,
         &peerLen
     ) == 0) {
-        char ip[INET_ADDRSTRLEN]{};
+        char ip[INET6_ADDRSTRLEN]{};
 
-        inet_ntop(
-            AF_INET,
-            &peer.sin_addr,
-            ip,
-            sizeof(ip)
-        );
+        if (peer.ss_family == AF_INET) {
+            auto* ipv4 = (sockaddr_in*)&peer;
+            inet_ntop(AF_INET, &ipv4->sin_addr, ip, sizeof(ip));
+        }
+        else if (peer.ss_family == AF_INET6) {
+            auto* ipv6 = (sockaddr_in6*)&peer;
+
+            if (IN6_IS_ADDR_V4MAPPED(&ipv6->sin6_addr)) {
+                in_addr mapped{};
+                memcpy(&mapped, &ipv6->sin6_addr.s6_addr[12], sizeof(mapped));
+                inet_ntop(AF_INET, &mapped, ip, sizeof(ip));
+            }
+            else {
+                inet_ntop(AF_INET6, &ipv6->sin6_addr, ip, sizeof(ip));
+            }
+        }
 
         senderIP = ip;
     }
@@ -558,33 +565,52 @@ void handleClient(int fd) {
 }
 
 void serverLoop(int port) {
-    int server = socket(AF_INET, SOCK_STREAM, 0);
+    int server = socket(AF_INET6, SOCK_STREAM, 0);
 
-    if (server < 0)
-        _exit(1);
+    if (server >= 0) {
+        int reuse = 1;
+        int ipv6Only = 0;
 
-    int reuse = 1;
+        setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
-    setsockopt(
-        server,
-        SOL_SOCKET,
-        SO_REUSEADDR,
-        &reuse,
-        sizeof(reuse)
-    );
+        if (setsockopt(server, IPPROTO_IPV6, IPV6_V6ONLY, &ipv6Only, sizeof(ipv6Only)) < 0) {
+            close(server);
+            server = -1;
+        }
 
-    sockaddr_in address{};
+        if (server >= 0) {
+            sockaddr_in6 address{};
+            address.sin6_family = AF_INET6;
+            address.sin6_addr = in6addr_any;
+            address.sin6_port = htons(port);
 
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = INADDR_ANY;
-    address.sin_port = htons(port);
+            if (::bind(server, (sockaddr*)&address, sizeof(address)) < 0) {
+                close(server);
+                server = -1;
+            }
+        }
+    }
 
-    if (::bind(
-        server,
-        (sockaddr*)&address,
-        sizeof(address)
-    ) < 0)
-        _exit(1);
+    // Fall back to an IPv4-only listener if dual-stack IPv6 is unavailable.
+    if (server < 0) {
+        server = socket(AF_INET, SOCK_STREAM, 0);
+
+        if (server < 0)
+            _exit(1);
+
+        int reuse = 1;
+        setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = INADDR_ANY;
+        address.sin_port = htons(port);
+
+        if (::bind(server, (sockaddr*)&address, sizeof(address)) < 0) {
+            close(server);
+            _exit(1);
+        }
+    }
 
     if (listen(server, 20) < 0)
         _exit(1);
