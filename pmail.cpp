@@ -331,23 +331,83 @@ void deleteMember(const string& name) {
     cout << "Contact deleted.\n";
 }
 
+const string RESET = "\033[0m";
+const string BOLD = "\033[1m";
+const string DIM = "\033[2m";
+const string CYAN = "\033[36m";
+const string GREEN = "\033[32m";
+const string YELLOW = "\033[33m";
+const string RED = "\033[31m";
+
+string fitText(const string& value, size_t width) {
+    if (value.size() <= width) return value + string(width - value.size(), ' ');
+    if (width <= 3) return value.substr(0, width);
+    return value.substr(0, width - 3) + "...";
+}
+
+string contactNameByIP(const string& ip) {
+    ifstream in(CONTACTS);
+    string line;
+    while (getline(in, line)) {
+        auto v = split(line, '\t');
+        if (v.size() >= 2 && hexDecode(v[0]) == ip)
+            return hexDecode(v[1]);
+    }
+    return "";
+}
+
+string formatTime(const string& timestamp) {
+    try {
+        time_t value = (time_t)stoll(timestamp);
+        tm* local = localtime(&value);
+        if (!local) return timestamp;
+        char buffer[32]{};
+        strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", local);
+        return buffer;
+    } catch (...) {
+        return timestamp;
+    }
+}
+
 void listMembers() {
     ifstream in(CONTACTS);
     string line;
-
-    cout << "CONTACTS\n----------\n";
+    struct Row { string name, ip, type, port; };
+    vector<Row> rows;
 
     while (getline(in, line)) {
         auto v = split(line, '\t');
-        if (v.size() >= 2) {
-            int port = 8765;
-            if (v.size() >= 3) parsePort(v[2], port);
-            string ip = hexDecode(v[0]);
-            cout << hexDecode(v[1]) << "  " << ip
-                 << "  IPv" << (ipFamily(ip) == AF_INET6 ? "6" : "4")
-                 << "  port " << port << '\n';
-        }
+        if (v.size() < 2) continue;
+        int port = 8765;
+        if (v.size() >= 3) parsePort(v[2], port);
+        string ip = hexDecode(v[0]);
+        rows.push_back({hexDecode(v[1]), ip,
+            ipFamily(ip) == AF_INET6 ? "IPv6" : "IPv4", to_string(port)});
     }
+
+    cout << CYAN << BOLD
+         << "┌─ PMAIL / CONTACTS " << DIM << "──────────────────────────────────────────────┐" << RESET << '\n';
+    cout << "  " << BOLD << rows.size() << " contacts" << RESET << '\n';
+    cout << CYAN << "├──────────────────────┬────────────────────────────────┬──────┬───────┤" << RESET << '\n';
+    cout << CYAN << "│" << RESET << BOLD << " NAME                 " << RESET
+         << CYAN << "│" << RESET << BOLD << " IP ADDRESS                     " << RESET
+         << CYAN << "│" << RESET << BOLD << " TYPE " << RESET
+         << CYAN << "│" << RESET << BOLD << " PORT  " << RESET << CYAN << "│" << RESET << '\n';
+    cout << CYAN << "├──────────────────────┼────────────────────────────────┼──────┼───────┤" << RESET << '\n';
+
+    if (rows.empty())
+        cout << CYAN << "│" << RESET << " " << fitText("No contacts yet", 20) << CYAN << "│" << RESET
+             << " " << fitText("-", 30) << CYAN << "│" << RESET
+             << " " << fitText("-", 4) << CYAN << "│" << RESET
+             << " " << fitText("-", 5) << CYAN << "│" << RESET << '\n';
+
+    for (const auto& row : rows) {
+        cout << CYAN << "│" << RESET << " " << fitText(row.name, 20) << CYAN << "│" << RESET
+             << " " << fitText(row.ip, 30) << CYAN << "│" << RESET
+             << " " << fitText(row.type, 4) << CYAN << "│" << RESET
+             << " " << fitText(row.port, 5) << CYAN << "│" << RESET << '\n';
+    }
+    cout << CYAN << "└──────────────────────┴────────────────────────────────┴──────┴───────┘" << RESET << '\n';
 }
 
 string localIP(int fd) {
@@ -848,61 +908,121 @@ long long parseDurationParts(string unit, string amount) {
 }
 
 void listInbox(bool onlyNew, long long duration) {
-    vector<fs::path> files;
+    struct MailRow {
+        fs::path path;
+        string id, head, sender, timestamp, status;
+        long long time = 0;
+    };
+    vector<MailRow> rows;
 
-    for (auto& entry : fs::directory_iterator(INBOX)) {
-        if (entry.path().extension() == ".mail")
-            files.push_back(entry.path());
+    for (const auto& entry : fs::directory_iterator(INBOX)) {
+        if (entry.path().extension() != ".mail") continue;
+        ifstream in(entry.path());
+        MailRow row;
+        row.path = entry.path();
+        string encodedContent, encodedSender;
+        getline(in, row.id);
+        getline(in, row.head);
+        getline(in, encodedContent);
+        getline(in, encodedSender);
+        getline(in, row.timestamp);
+        getline(in, row.status);
+        row.head = hexDecode(row.head);
+        row.sender = hexDecode(encodedSender);
+        try { row.time = stoll(row.timestamp); } catch (...) {}
+        if (onlyNew && row.status != "new") continue;
+        if (duration > 0 && row.time < (long long)time(nullptr) - duration) continue;
+        rows.push_back(row);
     }
 
-    sort(files.begin(), files.end());
+    sort(rows.begin(), rows.end(), [](const MailRow& a, const MailRow& b) {
+        return a.time > b.time;
+    });
 
-    cout << "INBOX\n----------\n";
+    size_t unread = 0;
+    for (const auto& row : rows) if (row.status == "new") ++unread;
 
-    for (const auto& path : files) {
-        ifstream in(path);
+    cout << CYAN << BOLD
+         << "┌─ PMAIL / INBOX " << DIM << "────────────────────────────────────────────────────┐" << RESET << '\n';
+    cout << "  " << BOLD << rows.size() << " messages" << RESET
+         << "   " << GREEN << unread << " unread" << RESET;
+    if (onlyNew) cout << "   " << YELLOW << "UNREAD ONLY" << RESET;
+    cout << '\n';
+    cout << CYAN << "├──────────────────────┬────────────────────────────┬──────────────────┬───────────┤" << RESET << '\n';
+    cout << CYAN << "│" << RESET << BOLD << " MAIL ID              " << RESET
+         << CYAN << "│" << RESET << BOLD << " HEADER                   " << RESET
+         << CYAN << "│" << RESET << BOLD << " FROM             " << RESET
+         << CYAN << "│" << RESET << BOLD << " WHEN      " << RESET << CYAN << "│" << RESET << '\n';
+    cout << CYAN << "├──────────────────────┼────────────────────────────┼──────────────────┼───────────┤" << RESET << '\n';
 
-        string id, head, content, sender, timestamp, status;
+    if (rows.empty()) {
+        cout << CYAN << "│" << RESET << " " << fitText("Inbox is empty", 20) << CYAN << "│" << RESET
+             << " " << fitText("-", 26) << CYAN << "│" << RESET
+             << " " << fitText("-", 16) << CYAN << "│" << RESET
+             << " " << fitText("-", 9) << CYAN << "│" << RESET << '\n';
+    }
 
-        getline(in, id);
-        getline(in, head);
-        getline(in, content);
-        getline(in, sender);
-        getline(in, timestamp);
-        getline(in, status);
+    for (const auto& row : rows) {
+        string known = contactNameByIP(row.sender);
+        string from = known.empty() ? row.sender : known;
+        string when = timeAgo(max(0LL, (long long)time(nullptr) - row.time));
+        cout << CYAN << "│" << RESET << " " << fitText(row.id, 20) << CYAN << "│" << RESET
+             << " " << fitText(row.head, 26) << CYAN << "│" << RESET
+             << " " << (row.status == "new" ? YELLOW : "") << fitText(from, 16) << RESET << CYAN << "│" << RESET
+             << " " << fitText(when, 9) << CYAN << "│" << RESET << '\n';
+    }
+    cout << CYAN << "└──────────────────────┴────────────────────────────┴──────────────────┴───────────┘" << RESET << '\n';
+    cout << DIM << "  Open a message: pmail -open <mailID>" << RESET << '\n';
+}
 
-        if (onlyNew && status != "new")
-            continue;
+void openMail(const string& mailID) {
+    fs::path path = fs::path(INBOX) / (mailID + ".mail");
+    if (!fs::exists(path)) {
+        cout << RED << "Mail not found: " << mailID << RESET << '\n';
+        return;
+    }
 
-        long long t = 0;
+    ifstream in(path);
+    string id, head, content, sender, timestamp, status;
+    getline(in, id);
+    getline(in, head);
+    getline(in, content);
+    getline(in, sender);
+    getline(in, timestamp);
+    getline(in, status);
+    in.close();
 
-        try {
-            t = stoll(timestamp);
-        } catch (...) {}
+    string senderIP = hexDecode(sender);
+    string knownName = contactNameByIP(senderIP);
+    int family = ipFamily(senderIP);
+    long long sentAt = 0;
+    try { sentAt = stoll(timestamp); } catch (...) {}
 
-        if (duration > 0 &&
-            t < (long long)time(nullptr) - duration)
-            continue;
+    cout << CYAN << BOLD
+         << "┌─ PMAIL / MESSAGE " << DIM << "────────────────────────────────────────────────────┐" << RESET << '\n';
+    cout << "  " << BOLD << "MAIL ID" << RESET << "    " << id << '\n';
+    cout << "  " << BOLD << "FROM" << RESET << "       ";
+    if (!knownName.empty()) cout << GREEN << knownName << RESET << "  ";
+    cout << senderIP << '\n';
+    cout << "  " << BOLD << "IP TYPE" << RESET << "    "
+         << (family == AF_INET6 ? "IPv6" : family == AF_INET ? "IPv4" : "Unknown") << '\n';
+    cout << "  " << BOLD << "RECEIVED" << RESET << "   " << formatTime(timestamp);
+    if (sentAt > 0) cout << "  " << DIM << "(" << timeAgo(max(0LL, (long long)time(nullptr) - sentAt)) << ")" << RESET;
+    cout << '\n';
+    cout << "  " << BOLD << "STATUS" << RESET << "     "
+         << (status == "new" ? YELLOW + string("UNREAD") + RESET : GREEN + string("READ") + RESET) << '\n';
+    cout << CYAN << "├──────────────────────────────────────────────────────────────────────┤" << RESET << '\n';
+    cout << "  " << BOLD << "HEADER" << RESET << '\n';
+    cout << "  " << hexDecode(head) << '\n';
+    cout << CYAN << "├──────────────────────────────────────────────────────────────────────┤" << RESET << '\n';
+    cout << "  " << BOLD << "CONTENT" << RESET << '\n';
+    cout << "  " << hexDecode(content) << '\n';
+    cout << CYAN << "└──────────────────────────────────────────────────────────────────────┘" << RESET << '\n';
 
-        cout << "\nID: " << id
-             << "\nFrom: " << hexDecode(sender)
-             << "\nHeader: " << hexDecode(head)
-             << "\nContent: " << hexDecode(content)
-             << "\nTime: " << timeAgo(time(nullptr) - t)
-             << "\nStatus: " << status << "\n";
-
-        if (status == "new") {
-            in.close();
-
-            ofstream out(path, ios::trunc);
-
-            out << id << '\n'
-                << head << '\n'
-                << content << '\n'
-                << sender << '\n'
-                << timestamp << '\n'
-                << "read\n";
-        }
+    if (status == "new") {
+        ofstream out(path, ios::trunc);
+        out << id << '\n' << head << '\n' << content << '\n'
+            << sender << '\n' << timestamp << '\n' << "read\n";
     }
 }
 
@@ -944,6 +1064,7 @@ void help() {
     "  pmail -ls -inbox\n"
     "  pmail -ls -inbox -new\n"
     "  pmail -ls -inbox -30m   (also: 2h, 7d, 60s)\n"
+    "  pmail -open <mailID>\n"
     "  pmail -del \"mailID\"\n\n"
     "Contacts:\n"
     "  pmail -ls -mem\n"
@@ -1007,6 +1128,11 @@ int main(int argc, char* argv[]) {
 
     if (cmd == "-del" && argc == 3) {
         deleteMail(argv[2]);
+        return 0;
+    }
+
+    if (cmd == "-open" && argc == 3) {
+        openMail(argv[2]);
         return 0;
     }
 
