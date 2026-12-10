@@ -36,9 +36,9 @@ atomic<int> mailCounter(0);
 void setup() {
     fs::create_directories(INBOX);
 
-    if (!fs::exists(CONTACTS))
-        ofstream(CONTACTS);
-
+    if (!fs::exists(CONTACTS)) {
+        std::ofstream file(CONTACTS);
+    }
     if (!fs::exists(NOTIFY))
         ofstream(NOTIFY) << "off";
 }
@@ -578,7 +578,7 @@ void serverLoop(int port) {
     address.sin_addr.s_addr = INADDR_ANY;
     address.sin_port = htons(port);
 
-    if (bind(
+    if (::bind(
         server,
         (sockaddr*)&address,
         sizeof(address)
