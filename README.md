@@ -202,4 +202,6 @@ The current implementation uses plain HTTP without TLS or message authentication
 
 ## License
 
-Choose a license before distributing this project.
+Pmail is licensed under the **GNU General Public License v2.0 only (GPL-2.0-only)**. See [LICENSE](LICENSE) for the full license text.
+
+You may use, modify, and redistribute Pmail under the terms of GPL-2.0-only. If you distribute a modified version, you must provide the corresponding source code under the same license. The software is provided without warranty, as permitted by the license.
